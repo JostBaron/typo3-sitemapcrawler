@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-`jbaron/sitemapcrawler` is a small TYPO3 extension (namespace `Jbaron\Sitemapcrawler\`, extension key `sitemapcrawler`) for cache warm-up: it reads a site's XML sitemap into a DB table, then requests those URLs a batch at a time. It is one of Jost's open-source extensions, so its remote is GitHub (`JostBaron/typo3-sitemapcrawler`), not Gerrit. All three Sites require it as `jbaron/sitemapcrawler: ^1.1`, so tag a release before a change can reach them.
+`jbaron/sitemapcrawler` is a small TYPO3 extension (namespace `Jbaron\Sitemapcrawler\`, extension key `sitemapcrawler`) for cache warm-up: it reads a site's XML sitemap into a DB table, then requests those URLs a batch at a time. It is one of Jost's open-source extensions, so its remote is GitHub (`JostBaron/typo3-sitemapcrawler`), not Gerrit. The Sites require it as `jbaron/sitemapcrawler: ^3.0` as long as they run TYPO3 12.4, and need `^4.0` for 13 and 14. Tag a release before a change can reach them.
 
 The parent workspace `CLAUDE.md` (`../../CLAUDE.md`) covers the workspace-wide conventions.
 
@@ -13,7 +13,7 @@ The parent workspace `CLAUDE.md` (`../../CLAUDE.md`) covers the workspace-wide c
 There is no build step or linter. Tests run in throw-away Docker containers via `Build/Scripts/runTests.sh`, the same setup as `fal_database`. The script starts TYPO3's `core-testing-php*` image and, for functional tests, a tmpfs database:
 
 ```bash
-Build/Scripts/runTests.sh -s composerUpdate          # install dev dependencies (once, or after a -p change)
+Build/Scripts/runTests.sh -s composerUpdate -t 13    # install dev dependencies for TYPO3 13 (default) or 14
 Build/Scripts/runTests.sh -s unit                    # unit tests, no database
 Build/Scripts/runTests.sh                            # functional tests on PostgreSQL (as in production)
 Build/Scripts/runTests.sh -d mariadb                 # functional tests on MariaDB
@@ -21,11 +21,13 @@ Build/Scripts/runTests.sh -- --filter crawlUrls      # a single test; arguments 
 Build/Scripts/runTests.sh -s lint                    # php -l over all files
 ```
 
-`-p 8.3` and other values pick the PHP version. Run `composerUpdate` with the same `-p` first, because the vendor tree depends on the PHP version it was installed with. The functional run takes about 15 seconds, much of it because `crawlUrls()` sleeps 0.25 s per URL.
+The tests run against the TYPO3 version that `composerUpdate` installed last, so run them after `-t 13` and again after `-t 14`. `composerUpdate` deletes `vendor/` and `composer.lock` first.
+
+`-p 8.5` and other values pick the PHP version (default 8.2). A vendor tree installed with a newer PHP may not run on an older one. The functional run takes 30 to 60 seconds, part of it because `crawlUrls()` sleeps 0.25 s per URL.
 
 Unit tests (`Tests/Unit/`) cover `SitemapParser`. Functional tests (`Tests/Functional/`) cover the crawler, the repository, the commands and the configuration against a real database. Both use `Tests/Fixtures/FakeHttpClient`, a PSR-18 client that answers from a URL → response map (404 for unknown URLs) and records requests, so no test touches the network. `AbstractFunctionalTestCase::createCrawler()` builds the services by hand with that client, because the DI container would inject the real one.
 
-The tests run on `typo3/testing-framework` 8 and PHPUnit 10. Mark tests with attributes (`#[Test]`, `#[DataProvider('…')]`), not docblock annotations, which PHPUnit 11 deprecates. Data providers must be `public static`. PHPUnit 10 no longer turns warnings or deprecations into exceptions. To assert that code emits none, collect them with `set_error_handler()`, as `SitemapParserTest::throwsForInvalidXmlWithoutEmittingWarnings()` does.
+The tests run on `typo3/testing-framework` 9 and PHPUnit 11. Mark tests with attributes (`#[Test]`, `#[DataProvider('…')]`), not docblock annotations, which PHPUnit 11 deprecates and 12 ignores. Data providers must be `public static`. PHPUnit does not turn warnings or deprecations into exceptions. To assert that code emits none, collect them with `set_error_handler()`, as `SitemapParserTest::throwsForInvalidXmlWithoutEmittingWarnings()` does.
 
 To exercise the code against a real site, run it inside a site's TYPO3 installation:
 
@@ -49,11 +51,12 @@ All wiring is explicit in `Configuration/Services.yaml`, including the command n
 
 ## Gotchas
 
-- Supported versions: TYPO3 `^12.4` only, on PHP 8.1 to 8.3. `composer.json` is the source of truth; keep `ext_emconf.php` in line with it.
+- Supported versions: TYPO3 `^13.4 || ^14.3`, on PHP `^8.2`. `composer.json` is the source of truth. The branch `3.x` is for TYPO3 12.4.
+- There is no `ext_emconf.php`: only installations without Composer read it, and TYPO3 14.3 deprecates it. The version is the git tag.
 - Keep the code free of deprecations:
   - The PHPUnit configs (`Build/phpunit/*.xml`) fail the run on any deprecation, notice or warning. That includes PHP's own deprecations, TYPO3's runtime ones (`E_USER_DEPRECATED`) and PHPUnit's.
-  - `ConfigurationTest::tcaNeedsNoMigration()` fails when TYPO3 would have to migrate the TCA.
-  - Most TYPO3 12 deprecations are marked in docblocks only, without triggering anything at runtime, so the tests can't catch them. Check the `@deprecated` docblocks of the core APIs you call. For example, use `findOneBy(['url' => …])`, not the magic `findOneByUrl()`.
-- The extension needs no `ext_localconf.php` or `ext_tables.php`. If you add one, guard it with `defined('TYPO3') || die();`, never `TYPO3_MODE`: TYPO3 12 removed that constant. The testing framework still defines `TYPO3_MODE`, so tests won't catch a guard that uses it.
+  - `ConfigurationTest::tcaNeedsNoMigration()` fails when TYPO3 would have to migrate the TCA, and `createdTableNeedsNoSchemaUpdate()` when the schema update would offer changes to a freshly created table.
+  - Many TYPO3 deprecations are marked in docblocks only, without triggering anything at runtime, so the tests can't catch them. Check the `@deprecated` docblocks of the core APIs you call. The magic finders (`findOneByUrl()`) are gone in 14: use `findOneBy(['url' => …])`.
+- The extension needs no `ext_localconf.php` or `ext_tables.php`. If you add one, guard it with `defined('TYPO3') || die();`, never `TYPO3_MODE`: TYPO3 12 removed that constant.
 - Extbase does not call the model's constructor when it loads records, and it leaves a property unset when the column is `NULL`. Typed model properties therefore need a default value; otherwise their getters throw "must not be accessed before initialization".
 - Commit subjects use `[TASK]` / `[BUGFIX]` prefixes, as in the rest of the workspace. Never add `Co-Authored-By:` or any other AI-attribution trailer to commit messages.

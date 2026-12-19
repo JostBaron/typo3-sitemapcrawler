@@ -13,11 +13,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 SUITE="functional"
 DBMS="postgres"
-PHP_VERSION="8.1"
+PHP_VERSION="8.2"
+CORE_VERSION="13"
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [-s <suite>] [-d <dbms>] [-p <php-version>] [-- <arguments>]
+Usage: $(basename "$0") [-s <suite>] [-t <core-version>] [-d <dbms>] [-p <php-version>] [-- <arguments>]
 
   -s <suite>   functional (default)  Run the functional tests. Arguments go to phpunit,
                                      e.g. -- --filter crawlUrls
@@ -25,24 +26,28 @@ Usage: $(basename "$0") [-s <suite>] [-d <dbms>] [-p <php-version>] [-- <argumen
                                      go to phpunit.
                composer              Run composer in the PHP container. Arguments go to
                                      composer (default: install).
-               composerUpdate        Update and install the dev dependencies. Arguments
-                                     go to composer update.
+               composerUpdate        Install the dev dependencies for the TYPO3 version
+                                     given by -t. The tests run against whichever
+                                     version was installed last. Arguments go to
+                                     composer update.
                lint                  Syntax-check all PHP files.
+  -t <version> TYPO3 major version for composerUpdate: 13 (default) or 14.
   -d <dbms>    postgres (default, as in production) or mariadb. Functional tests only.
-  -p <version> PHP version of the test image, e.g. 8.1 (default), 8.2, 8.3.
+  -p <version> PHP version of the test image, e.g. 8.2 (default), 8.3, 8.4, 8.5.
   -h           Show this help.
 
 Examples:
-  $(basename "$0") -s composerUpdate
+  $(basename "$0") -s composerUpdate -t 14
   $(basename "$0")
   $(basename "$0") -s unit
   $(basename "$0") -d mariadb -- --filter SitemapCrawlerTest
 EOF
 }
 
-while getopts ":s:d:p:h" opt; do
+while getopts ":s:t:d:p:h" opt; do
     case "${opt}" in
         s) SUITE="${OPTARG}" ;;
+        t) CORE_VERSION="${OPTARG}" ;;
         d) DBMS="${OPTARG}" ;;
         p) PHP_VERSION="${OPTARG}" ;;
         h) usage; exit 0 ;;
@@ -157,7 +162,7 @@ start_database() {
 case "${SUITE}" in
     functional)
         if [ ! -x "${ROOT_DIR}/vendor/bin/phpunit" ]; then
-            echo "vendor/bin/phpunit is missing. Run: $0 -s composerUpdate" >&2
+            echo "vendor/bin/phpunit is missing. Run: $0 -s composerUpdate -t 13 (or -t 14)" >&2
             exit 1
         fi
         echo "TYPO3 core: $(grep -A1 "'typo3/cms-core' =>" "${ROOT_DIR}/vendor/composer/installed.php" \
@@ -169,7 +174,7 @@ case "${SUITE}" in
         ;;
     unit)
         if [ ! -x "${ROOT_DIR}/vendor/bin/phpunit" ]; then
-            echo "vendor/bin/phpunit is missing. Run: $0 -s composerUpdate" >&2
+            echo "vendor/bin/phpunit is missing. Run: $0 -s composerUpdate -t 13 (or -t 14)" >&2
             exit 1
         fi
         run_php "${PHP_IMAGE}" php vendor/bin/phpunit -c Build/phpunit/UnitTests.xml "$@"
@@ -181,9 +186,21 @@ case "${SUITE}" in
         run_php "${PHP_IMAGE}" composer "$@"
         ;;
     composerUpdate)
-        # Every TYPO3 12.4 release has security advisories, which composer 2.9+ refuses
-        # to install by default. --no-blocking allows them for this dev install only.
-        run_php "${PHP_IMAGE}" composer update --with-all-dependencies --no-blocking "$@"
+        case "${CORE_VERSION}" in
+            13) CORE_CONSTRAINT="^13.4" ;;
+            14) CORE_CONSTRAINT="^14.3" ;;
+            *)
+                echo "Unknown TYPO3 version \"${CORE_VERSION}\"." >&2
+                usage >&2
+                exit 2
+                ;;
+        esac
+        # From scratch: a TYPO3 version brings its own version of TYPO3's Composer plugins,
+        # and Composer fails when it replaces one that it is running.
+        rm -rf "${ROOT_DIR}/vendor" "${ROOT_DIR}/composer.lock"
+        # --with constrains the core for this update only, composer.json stays unchanged.
+        run_php "${PHP_IMAGE}" composer update \
+            --with "typo3/cms-core:${CORE_CONSTRAINT}" "$@"
         ;;
     lint)
         run_php "${PHP_IMAGE}" sh -c \

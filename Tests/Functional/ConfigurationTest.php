@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Jbaron\Sitemapcrawler\Tests\Functional;
 
 use PHPUnit\Framework\Attributes\Test;
+use TYPO3\CMS\Core\Configuration\Tca\TcaMigration;
+use TYPO3\CMS\Core\Database\Schema\SchemaMigrator;
+use TYPO3\CMS\Core\Database\Schema\SqlReader;
 use TYPO3\CMS\Core\DataHandling\PageDoktypeRegistry;
 use TYPO3\CMS\Core\Domain\Repository\PageRepository;
-use TYPO3\CMS\Core\Migrations\TcaMigration;
 use TYPO3\CMS\Core\Utility\GeneralUtility;
 
 class ConfigurationTest extends AbstractFunctionalTestCase
@@ -32,8 +34,25 @@ class ConfigurationTest extends AbstractFunctionalTestCase
         self::assertIsArray($tca);
 
         $migration = new TcaMigration();
-        $migration->migrate([self::TABLE => $tca]);
+        $result = $migration->migrate([self::TABLE => $tca]);
+        // TYPO3 13 returns the TCA and keeps the messages, TYPO3 14 returns both in an object.
+        $messages = \is_array($result) ? $migration->getMessages() : $result->getMessages();
 
-        self::assertSame([], $migration->getMessages());
+        self::assertSame([], $messages);
+    }
+
+    /**
+     * Guards against definitions in ext_tables.sql that the database reports differently
+     * than TYPO3 expects: the schema update would offer the same change again and again.
+     */
+    #[Test]
+    public function createdTableNeedsNoSchemaUpdate(): void
+    {
+        $sqlReader = GeneralUtility::makeInstance(SqlReader::class);
+        $suggestions = GeneralUtility::makeInstance(SchemaMigrator::class)->getUpdateSuggestions(
+            $sqlReader->getCreateTableStatementArray($sqlReader->getTablesDefinitionString())
+        );
+
+        self::assertStringNotContainsString(self::TABLE, \json_encode($suggestions, JSON_THROW_ON_ERROR));
     }
 }
